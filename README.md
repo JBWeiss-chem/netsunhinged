@@ -17,6 +17,10 @@ What it does:
 * analyses the resulting mechanism twice: once infinitesimally (exact linear algebra) and once with the
   paper's finite deformation test (13 cell-perturbation regimes).
 
+**Try it in the browser:** https://jbweiss-chem.github.io/netsunhinged/ (nothing to install; the
+calculations run on your computer, structures are not uploaded). For larger structures, install it
+(below): the installed version is 1.5–3 times faster and works offline.
+
 ## Installation
 
 NetsUnhinged needs Python ≥ 3.10 and installs `numpy` and `scipy`. three.js (0.160.0, MIT licence)
@@ -102,6 +106,34 @@ The **Examples** menu lists the literature structures in `netsunhinged/examples/
 copies from the Crystallography Open Database, named `{trivial name}_COD-{id}.cif` (see
 `netsunhinged/examples/README.md`). In a source checkout, files in `examples_local/` (e.g. CSD
 downloads, which may not be redistributed) appear locally as "Local only" and are never published.
+
+### Static build (no server)
+
+The app can also run entirely in the browser, as plain files. This is the version at
+https://jbweiss-chem.github.io/netsunhinged/, rebuilt for every release by
+`.github/workflows/pages.yml`. To build it yourself:
+
+```bash
+netsunhinged build-static site
+```
+
+writes the web app to the folder `site`. The browser runs the Python package itself with
+[Pyodide](https://pyodide.org) (Python compiled to WebAssembly) in a Web Worker, so visitors need
+nothing but a current browser, and structures never leave their computer. Pyodide, numpy and scipy
+(about 20–30 MB, cached after the first visit) are loaded from the jsDelivr CDN; `--pyodide URL`
+points to another copy, e.g. a self-hosted one. The examples in `netsunhinged/examples/` are
+included, `examples_local/` is not.
+
+The files must be served over HTTP (browsers do not run Web Workers from `file://`). To try the
+build locally:
+
+```bash
+python -m http.server --directory site
+```
+
+and open http://localhost:8000. Calculations take 1.5–3 times as long as with the installed
+version, and while a deformation test runs, other requests (e.g. loading another structure) wait
+until it has finished.
 
 ## Limitations
 

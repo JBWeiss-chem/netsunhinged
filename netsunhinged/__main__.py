@@ -66,6 +66,9 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--no-browser", action="store_true")
+    b = sub.add_parser("build-static", help="write the web app as static files (no server needed)")
+    b.add_argument("out", help="output folder (replaced if it holds a previous build)")
+    b.add_argument("--pyodide", help="base URL of Pyodide (default: the jsDelivr CDN)")
     a = sub.add_parser("analyze", help="analyse CIF files from the command line")
     a.add_argument("cif", nargs="+")
     a.add_argument("--preset", default="auto",
@@ -79,6 +82,14 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.cmd == "analyze":
         cmd_analyze(args)
+    elif args.cmd == "build-static":
+        from .static_site import PYODIDE_URL, build
+        try:
+            files = build(args.out, args.pyodide or PYODIDE_URL)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        print(f"wrote {len(files)} files to {args.out}")
+        print(f"try it locally:  python -m http.server --directory {args.out}  (then open http://localhost:8000)")
     else:
         from .server import serve
         if args.cmd is None:

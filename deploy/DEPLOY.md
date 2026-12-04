@@ -41,6 +41,18 @@ are kept in memory, so never run more than one worker or replica.
 | `NU_TRUST_PROXY` | 0 | set to 1 behind a reverse proxy, so rate limits use `X-Forwarded-For` |
 | `NU_FRAME_ANCESTORS` | `'self'` | who may embed the page in a frame (CSP `frame-ancestors`) |
 
+## Static website (GitHub Pages)
+
+`netsunhinged build-static` writes the app as plain files: the browser runs the Python code with
+Pyodide, so no server, sessions or limits are needed, and uploaded structures stay on the visitor's
+computer. `.github/workflows/pages.yml` publishes it to https://jbweiss-chem.github.io/netsunhinged/
+for every release (one-time setup: Settings > Pages > Source: "GitHub Actions"); it can also be
+started by hand under Actions. Any other static host works the same way: copy the output folder.
+
+For a privacy notice: the page loads Pyodide, numpy and scipy from the jsDelivr CDN, so visitors'
+IP addresses reach jsDelivr (and GitHub, as the host). To avoid the CDN, host a copy of Pyodide
+yourself and build with `--pyodide <its URL>`.
+
 ## Your own server (VPS or university VM)
 
 Use the published image (built by GitHub Actions for every push to `main` and every release)…

@@ -350,6 +350,71 @@ def test_cif_with_several_structures():
     assert status == 200 and "·" not in json.loads(data)["name"]
 
 
+def test_mil53_example_modes():
+    # experimental MIL-53(Ga): the breathing mode is a near-mechanism (relative singular value
+    # 5.6e-6). It must be found by construction, not through rounding of the null-space solver
+    with open(os.path.join(EXAMPLES, "MIL-53-Ga_COD-7000776.cif"), encoding="utf-8") as fh:
+        st = Structure(read_cif(fh.read()))
+    r = rigidity.analyze(MechanicalModel(st, preset(st, "auto")))
+    assert r["n_macroscopic"] == 1 and r["n_internal"] == 8
+    assert r["macroscopic_modes"][0]["strain_share"] > 0.9
+    assert r["smallest_nonzero_sv"][0] > 10 * rigidity.NULL_TOL
+
+
+def test_static_mode_api():
+    # the static build calls the API in-process and runs analyses after the reply (no threads)
+    import json
+    from netsunhinged import server
+    events = []
+    server.DEFERRED, server.JOB_LISTENER = [], lambda jid, text: events.append((jid, json.loads(text)))
+    try:
+        status, text = server.call("POST", "/api/load", body=json.dumps({"example": "DMOF-1_COD-7038645.cif"}))
+        sid = json.loads(text)["id"]
+        status, text = server.call("POST", "/api/model", body=json.dumps({"id": sid, "preset": "auto"}))
+        assert status == 200 and json.loads(text)["rigidity"]["n_macroscopic"] == 3
+        settings = {"paper_regimes": False, "follow_modes": True, "step": 0.05}
+        status, text = server.call("POST", "/api/analyze", body=json.dumps({"id": sid, "preset": "auto",
+                                                                            "settings": settings}))
+        jid = json.loads(text)["job"]
+        assert status == 200 and len(server.DEFERRED) == 1 and not events
+        server.run_deferred()
+        assert not server.DEFERRED and all(e[0] == jid for e in events)
+        progress = [e[1]["progress"] for e in events]
+        assert progress == sorted(progress) and events[-1][1]["status"] == "done"
+        assert set(events[-1][1]["result"]["regimes"]) == {"Mode 1", "Mode 2", "Mode 3"}
+        status, text = server.call("GET", "/api/frame", f"job={jid}&regime=Mode%201&d=1.05")
+        assert status == 200 and json.loads(text)["d"] == 1.05
+        assert server.call("GET", "/api/nope")[0] == 404
+    finally:
+        server.DEFERRED, server.JOB_LISTENER = None, None
+
+
+def test_static_build():
+    import tempfile
+    import zipfile
+    from netsunhinged.static_site import build
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "site")
+        files = build(out, "https://example.org/pyodide")
+        assert {"index.html", "app.js", "local.js", "worker.js", ".nojekyll"} <= set(files)
+        zname = next(f for f in files if f.startswith("netsunhinged-") and f.endswith(".zip"))
+        with open(os.path.join(out, "index.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        assert ('data-mode="static" data-pyodide="https://example.org/pyodide/" '
+                f'data-package="{zname}"') in html
+        names = zipfile.ZipFile(os.path.join(out, zname)).namelist()
+        assert "netsunhinged/server.py" in names and "netsunhinged/examples/catalog.json" in names
+        assert not any("static/" in n or "examples_local" in n for n in names)
+        assert build(out, "https://example.org/pyodide") == files     # same content, same name
+        other = os.path.join(d, "other")
+        os.mkdir(other)
+        try:
+            build(other)
+            raise AssertionError("a folder that is not a static build must not be replaced")
+        except ValueError:
+            pass
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

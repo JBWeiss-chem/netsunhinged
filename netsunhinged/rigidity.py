@@ -24,10 +24,15 @@ Such modes are local motions in all but name and are reported as internal.
 from __future__ import annotations
 
 import numpy as np
+import scipy.linalg as sl
 
 from .model import MechanicalModel
 
 STRAIN_NAMES = ["xx", "yy", "zz", "yz", "xz", "xy"]
+# relative singular value below which a deformation counts as a mechanism. In the examples exact
+# mechanisms lie at ~1e-16 and the stiffest non-mechanisms start at 4e-4 (Natrolite); experimental
+# MIL-53 has a breathing near-mechanism at 5.6e-6 (slightly imperfect geometry), which this keeps
+NULL_TOL = 3e-5
 # genuine cell-changing modes of the examples: 3.7-96 %; ring spins coupled to the cell only
 # through slightly bent linkers (MIL-88B CIF): 0.03-0.2 %
 STRAIN_SHARE_MIN = 0.01
@@ -185,7 +190,7 @@ def _displacement_parts(m: MechanicalModel, N: np.ndarray):
     return aff, non
 
 
-def analyze(m: MechanicalModel, tol: float = 1e-6, max_internal_modes: int = 12):
+def analyze(m: MechanicalModel, tol: float = NULL_TOL, max_internal_modes: int = 12):
     A = compatibility_matrix(m)
     nb = len(m.bodies)
     ncol = 6 * nb + 6
@@ -194,9 +199,20 @@ def analyze(m: MechanicalModel, tol: float = 1e-6, max_internal_modes: int = 12)
     Ls = np.linalg.norm(m.st.L, axis=1).mean()
     scale[6 * nb:] = 1.0 / Ls
     from scipy.sparse import diags
-    As = A @ diags(scale)
-    lam, V = np.linalg.eigh((As.T @ As).toarray())
-    sv = np.sqrt(np.clip(lam, 0, None))
+    As = (A @ diags(scale)).toarray()
+    # singular values and right singular vectors from QR + SVD of As itself: accurate to machine
+    # precision. (Eigenvectors of As^T As are accurate only to ~1e-16 / eigenvalue gap, so a
+    # near-mechanism just above the tolerance could leak into the null space, platform-dependently.)
+    # scipy's LAPACK, not numpy's: in Pyodide numpy has its own small LAPACK, whose SVD with
+    # singular vectors returns NaN for some of these matrices (e.g. MIL-53).
+    if As.shape[0] > As.shape[1]:
+        As = sl.qr(As, mode="r")[0][:ncol]
+    try:
+        _, sv, Vt = sl.svd(As)
+    except np.linalg.LinAlgError:                   # rare non-convergence of the divide & conquer driver
+        _, sv, Vt = sl.svd(As, lapack_driver="gesvd")
+    sv = np.concatenate([sv, np.zeros(Vt.shape[0] - sv.size)])
+    V = Vt.T
     smax = sv.max() if sv.size and sv.max() > 0 else 1.0
     null_mask = sv < tol * smax
     nullity = int(null_mask.sum())
@@ -205,14 +221,14 @@ def analyze(m: MechanicalModel, tol: float = 1e-6, max_internal_modes: int = 12)
     T = np.zeros((ncol, 3))
     for bi in range(nb):
         T[6 * bi:6 * bi + 3] = np.eye(3)
-    T, _ = np.linalg.qr(T)
+    T, _ = sl.qr(T, mode="economic")
     if N.shape[1]:
-        N, _ = np.linalg.qr(N)            # orthonormal basis of the physical null space
+        N, _ = sl.qr(N, mode="economic")  # orthonormal basis of the physical null space
         N = N - T @ (T.T @ N)
         # what survives the projection has singular value ~1, pure translations ~0; the
         # threshold must be absolute (a relative one keeps the translations when the
         # framework has no genuine mechanism)
-        U, s2, _ = np.linalg.svd(N, full_matrices=False)
+        U, s2, _ = sl.svd(N, full_matrices=False)
         N = U[:, s2 > 1e-6]
     n_mech = N.shape[1]
 
@@ -224,11 +240,11 @@ def analyze(m: MechanicalModel, tol: float = 1e-6, max_internal_modes: int = 12)
         Da, Dn = _displacement_parts(m, N)
         Ga = Da.T @ Da
         Gt = Ga + Dn.T @ Dn
-        mu, Q = np.linalg.eigh(Gt)
+        mu, Q = sl.eigh(Gt)
         # columns that move no atom at all (e.g. a free spin of a one-atom body) carry no strain
         keep = mu > 1e-12 * max(mu.max(), 1e-30)
         Wt = Q[:, keep] / np.sqrt(mu[keep])
-        share, Y = np.linalg.eigh(Wt.T @ Ga @ Wt)
+        share, Y = sl.eigh(Wt.T @ Ga @ Wt)
         order = np.argsort(-share)
         share, Y = share[order], Wt @ Y[:, order]
         k_macro = int((share > STRAIN_SHARE_MIN).sum())

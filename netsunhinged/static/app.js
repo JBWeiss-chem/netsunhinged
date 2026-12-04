@@ -17,7 +17,13 @@ const CLS_COLOR = { flexible: '#009E73', 'semi-flexible': '#4FB892', rigid: '#D5
 const CLS_DASH = { flexible: '', 'semi-flexible': '5 3', rigid: '' };
 
 // ------------------------------------------------------------------ API
+// the static build (netsunhinged build-static) has no server: Python runs in the browser (local.js)
+let local = null;
 async function api(path, body) {
+  if (document.documentElement.dataset.mode === 'static') {
+    local ??= import('./local.js').then((m) => m.start());
+    return (await local)(path, body);
+  }
   const r = await fetch(path, body ? {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   } : {});

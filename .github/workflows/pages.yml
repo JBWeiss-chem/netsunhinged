@@ -1,0 +1,49 @@
+name: pages
+
+# Publishes the static build (netsunhinged build-static: the app runs in the browser with Pyodide,
+# no server) to this repository's GitHub Pages when a release is published, so the website always
+# matches a released version: https://jbweiss-chem.github.io/netsunhinged/
+# Can also be started by hand (Actions > pages > Run workflow); it then builds the chosen branch.
+# One-time setup: Settings > Pages > Source: "GitHub Actions".
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# one deployment at a time; a newer one waits instead of cancelling a running deployment
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Build the static site
+        run: |
+          python -m pip install .
+          python -m netsunhinged build-static _site
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site/
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write             # deploy to Pages
+      id-token: write          # verify that the deployment comes from this workflow
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -5,6 +5,8 @@ One WSGI application (``app``) serves both modes:
 * local:       ``python -m netsunhinged serve``  (threaded stdlib server)
 * production:  ``gunicorn -w 1 --threads 8 netsunhinged.server:app`` behind an HTTPS proxy.
   Exactly one worker process: sessions and analysis jobs live in memory.
+* static:      ``netsunhinged build-static`` (no server): the browser runs this module in Pyodide
+  and calls ``call()`` directly, with ``DEFERRED`` set (see ``static/worker.js``).
 
 Limits are set with environment variables (see ``Config``).
 """
@@ -119,6 +121,10 @@ _executor = None
 _pending = [0]                                        # queued + running analyses
 _pending_lock = threading.Lock()
 _started = threading.Event()
+# The static build has no threads: there DEFERRED is a list, an analysis runs right after the reply
+# to /api/analyze (run_deferred), and JOB_LISTENER(job id, JSON of /api/job) reports its progress.
+DEFERRED = None
+JOB_LISTENER = None
 
 
 def _start_background():
@@ -386,8 +392,9 @@ def _settings(raw):
     return st
 
 
-def _run_job(job, st, opts, settings):
+def _run_job(job, st, opts, settings, notify=lambda: None):
     job["status"], job["message"] = "running", "infinitesimal analysis"
+    notify()
     deadline = time.time() + Config.JOB_TIMEOUT
     try:
         m = MechanicalModel(st, opts)
@@ -396,9 +403,11 @@ def _run_job(job, st, opts, settings):
         if settings["extended"]:
             regimes += list(deform.EXTENDED)
         job["message"] = "deformation scans"
+        notify()
 
         def prog(f):
             job["progress"] = f
+            notify()
             if time.time() > deadline:
                 raise JobTimeout()
 
@@ -434,6 +443,14 @@ def _run_job(job, st, opts, settings):
     finally:
         with _pending_lock:
             _pending[0] -= 1
+        notify()
+
+
+def run_deferred():
+    """Static build: run the analyses queued by api_analyze, reporting to JOB_LISTENER."""
+    while DEFERRED:
+        jid, job, *args = DEFERRED.pop(0)
+        _run_job(job, *args, notify=lambda: JOB_LISTENER and JOB_LISTENER(jid, json.dumps(api_job({"job": jid}))))
 
 
 def api_analyze(body):
@@ -442,14 +459,18 @@ def api_analyze(body):
     settings = _settings(body.get("settings"))
     if not (settings["paper_regimes"] or settings["extended"] or settings["follow_modes"]):
         raise ClientError("Select at least one kind of deformation regime.")
-    _start_background()
+    if DEFERRED is None:
+        _start_background()
     with _pending_lock:
         if _pending[0] >= Config.WORKERS + Config.MAX_QUEUE:
             raise ClientError("The server is busy with other analyses. Please try again in a few minutes.", 503)
         _pending[0] += 1
     job = {"status": "queued", "progress": 0.0, "message": "waiting for a free worker"}
     jid = JOBS.put(job)
-    _executor.submit(_run_job, job, st, opts, settings)
+    if DEFERRED is None:
+        _executor.submit(_run_job, job, st, opts, settings)
+    else:
+        DEFERRED.append((jid, job, st, opts, settings))
     return {"job": jid}
 
 
@@ -546,8 +567,11 @@ STATIC_FILES = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.
 
 def _csp():
     """Content-Security-Policy; the one inline script (the import map) is allowed by hash."""
-    with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
-        html = fh.read()
+    try:
+        with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
+            html = fh.read()
+    except OSError:                                   # static build: the page is not in the package
+        html = ""
     hashes = [base64.b64encode(hashlib.sha256(m.encode()).digest()).decode()
               for m in re.findall(r"<script type=\"importmap\">(.*?)</script>", html, re.S)]
     script = " ".join(["'self'"] + [f"'sha256-{h}'" for h in hashes])
@@ -637,6 +661,12 @@ def _handle(method, path, query, body, client):
             ctype += "; charset=utf-8"
         return 200, ctype, data
     return 404, "text/plain; charset=utf-8", b"not found"
+
+
+def call(method, path, query="", body=""):
+    """One API request without HTTP (static build): -> (status, JSON text)."""
+    status, _, data = _handle(method, path, query, body.encode(), "local")
+    return status, data.decode()
 
 
 _REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found", 410: "Gone", 413: "Payload Too Large",
